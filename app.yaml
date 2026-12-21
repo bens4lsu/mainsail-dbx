@@ -1,0 +1,9 @@
+command: ['pnpm', 'run', 'start']
+env:
+  - name: LAKEBASE_ENDPOINT
+    valueFrom: postgres
+  # Volume path for the AppKit files plugin's "files" volume (the
+  # workspace.velvet_elvis.documents UC volume bound as the "files" app
+  # resource) — injects /Volumes/workspace/velvet_elvis/documents.
+  - name: DATABRICKS_VOLUME_FILES
+    valueFrom: files
