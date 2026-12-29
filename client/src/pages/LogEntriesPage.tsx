@@ -136,6 +136,7 @@ const LOG_COLUMN_ORDER = [
   'true_wind_direction',
   'true_wind_angle',
   'sea_state',
+  'water_temp',
   'weather',
   'house_battery_life',
   'watermaker',
@@ -192,6 +193,7 @@ interface LogEntryForm {
   twd: string;
   twa: string;
   seaState: string;
+  waterTemp: string;
   barometer: string;
   weather: string;
   watermaker: string;
@@ -230,6 +232,7 @@ const EMPTY_FORM: LogEntryForm = {
   twd: '',
   twa: '',
   seaState: '',
+  waterTemp: '',
   barometer: '',
   weather: '',
   watermaker: '',
@@ -598,6 +601,7 @@ export function LogEntriesPage() {
       twd: form.twd,
       twa: form.twa,
       seaState: form.seaState,
+      waterTemp: form.waterTemp,
       barometer: form.barometer,
       weather: form.weather,
       watermaker: form.watermaker,
@@ -723,6 +727,7 @@ export function LogEntriesPage() {
       twd: '',
       twa: '',
       seaState: '',
+      waterTemp: '',
       barometer: '',
       weather: '',
       watermaker: '',
@@ -781,6 +786,7 @@ export function LogEntriesPage() {
       twd: rawText(row.true_wind_direction),
       twa: rawText(row.true_wind_angle),
       seaState: rawText(row.sea_state),
+      waterTemp: rawText(row.water_temp),
       barometer: rawText(row.barometer),
       weather: rawText(row.weather),
       watermaker: rawText(row.watermaker),
@@ -1143,6 +1149,7 @@ export function LogEntriesPage() {
                   'winter precipitation',
                   'storm',
                 ])}
+                {formField(`Water Temp (${vesselUnits.temp ?? '°'})`, form.waterTemp, (v) => setForm({ ...form, waterTemp: digitsOnly(v) }), 'e.g. 26')}
                 </div>
               )}
             </div>

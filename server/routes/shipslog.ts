@@ -410,6 +410,7 @@ export function setupShipsLogRoutes(appkit: AppKitWithLakebase) {
       twd: 'true_wind_direction',
       twa: 'true_wind_angle',
       seaState: 'sea_state',
+      waterTemp: 'water_temp',
       barometer: 'barometer',
       weather: 'weather',
       watermaker: 'watermaker',
