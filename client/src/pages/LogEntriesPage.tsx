@@ -1,5 +1,5 @@
 import { Card, CardContent, CardHeader, CardTitle, Input, Skeleton } from '@databricks/appkit-ui/react';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 interface LogRow {
   id?: string;
@@ -103,6 +103,69 @@ function gridCellText(column: string, value: unknown): string {
   return cellText(value);
 }
 
+// --- Onboard instrument feed ---------------------------------------------
+// The vessels table can carry an onboard_instrument_url; when the NEW entry
+// dialog opens, the browser GETs it and prefills navigation/conditions
+// fields. The feed's values are fixed-unit (speeds in knots, depth in
+// meters, water temp in °C) and convert into the vessel's preferred units
+// via the units table factors: speed factors are knots-per-unit (knots ->
+// unit divides by the factor), depth factors are nautical-miles-per-unit
+// (meters -> unit multiplies by the meters factor and divides by the
+// vessel's factor).
+
+// A finite number from a JSON value, else null (a null/absent feed field
+// simply leaves its input blank).
+function numberOrNull(value: unknown): number | null {
+  const numeric = typeof value === 'number' ? value : Number(value);
+  return Number.isFinite(numeric) ? numeric : null;
+}
+
+// Feed speed (knots) to the vessel's speed unit.
+function knotsToUnit(knots: number, factor: number | null): number {
+  return factor != null && factor > 0 ? knots / factor : knots;
+}
+
+// Feed depth (meters) to the vessel's depth unit.
+function metersToDepthUnit(
+  meters: number,
+  metersFactor: number | null,
+  unitFactor: number | null,
+): number {
+  if (metersFactor != null && metersFactor > 0 && unitFactor != null && unitFactor > 0) {
+    return (meters * metersFactor) / unitFactor;
+  }
+  return meters;
+}
+
+// Feed water temp (°C) to the vessel's temp unit (Fahrenheit is the one
+// affine case the units table factors can't express).
+function celsiusToTempUnit(celsius: number, isFahrenheit: boolean): number {
+  return isFahrenheit ? celsius * 1.8 + 32 : celsius;
+}
+
+// Tack from the true wind angle on a 0-360 scale: starboard within 40-175,
+// port within 185-320, blank on the bow zones (0-40 and 320-360) and across
+// the 175-185 dead zone.
+function tackFromTrueWindAngle(angleDeg: number): '' | 'port' | 'starboard' {
+  const a = ((angleDeg % 360) + 360) % 360;
+  if (a > 40 && a <= 175) return 'starboard';
+  if (a > 185 && a < 320) return 'port';
+  return '';
+}
+
+// Point of sail from the true wind angle on a 0-360 scale, folded onto
+// 0-180 so both tacks share one scale.
+function pointOfSailFromTrueWindAngle(angleDeg: number): string {
+  const a = ((angleDeg % 360) + 360) % 360;
+  const folded = a > 180 ? 360 - a : a;
+  if (folded <= 45) return 'irons';
+  if (folded <= 60) return 'close hauled';
+  if (folded <= 80) return 'close reach';
+  if (folded <= 115) return 'beam reach';
+  if (folded <= 160) return 'broad reach';
+  return 'run';
+}
+
 // Preferred display order for the Full view, grouped the way the log is read:
 // entry, narrative, navigation, engine/fuel, sails, weather, onboard
 // systems, then audit fields. Columns not listed here keep their original
@@ -138,6 +201,7 @@ const LOG_COLUMN_ORDER = [
   'sea_state',
   'water_temp',
   'weather',
+  'depth',
   'house_battery_life',
   'watermaker',
   'temp_cabin',
@@ -185,6 +249,7 @@ interface LogEntryForm {
   sog: string;
   heading: string;
   cog: string;
+  depth: string;
   houseBatteryLife: string;
   tempCabin: string;
   tempTechRoom: string;
@@ -224,6 +289,7 @@ const EMPTY_FORM: LogEntryForm = {
   sog: '',
   heading: '',
   cog: '',
+  depth: '',
   houseBatteryLife: '',
   tempCabin: '',
   tempTechRoom: '',
@@ -452,7 +518,38 @@ export function LogEntriesPage() {
     volume: string | null;
     boatSpeed: string | null;
     logDistance: string | null;
-  }>({ temp: null, volume: null, boatSpeed: null, logDistance: null });
+    windSpeed: string | null;
+    depth: string | null;
+  }>({
+    temp: null,
+    volume: null,
+    boatSpeed: null,
+    logDistance: null,
+    windSpeed: null,
+    depth: null,
+  });
+  // Onboard instrument feed configuration from /api/whoami: the vessel's
+  // instrument URL plus the unit factors needed to convert the feed's
+  // fixed-unit values (speeds in knots, depth in meters, water temp in °C)
+  // into the vessel's preferred units. A null URL disables the feed.
+  const [instrumentFeed, setInstrumentFeed] = useState<{
+    url: string | null;
+    boatSpeedFactor: number | null;
+    windSpeedFactor: number | null;
+    depthFactor: number | null;
+    metersFactor: number | null;
+    tempIsF: boolean;
+  }>({
+    url: null,
+    boatSpeedFactor: null,
+    windSpeedFactor: null,
+    depthFactor: null,
+    metersFactor: null,
+    tempIsF: false,
+  });
+  // Guards the async instrument fetch: bumped every time a dialog opens so a
+  // late response can never fill a different (e.g. edit) dialog's fields.
+  const dialogSessionRef = useRef(0);
   const [engineOpen, setEngineOpen] = useState(true);
   const [sailsOpen, setSailsOpen] = useState(true);
   const [vesselOpen, setVesselOpen] = useState(true);
@@ -517,9 +614,17 @@ export function LogEntriesPage() {
                 latitudeDefaultHemisphere?: string | null;
                 longitudeDefaultHemisphere?: string | null;
                 tempUnit?: string | null;
+                tempUnitName?: string | null;
                 volumeUnit?: string | null;
                 boatSpeedUnit?: string | null;
                 logDistanceUnit?: string | null;
+                windSpeedUnit?: string | null;
+                depthUnit?: string | null;
+                instrumentUrl?: string | null;
+                boatSpeedFactor?: number | null;
+                windSpeedFactor?: number | null;
+                depthFactor?: number | null;
+                metersFactor?: number | null;
               }>)
             : null,
       )
@@ -534,6 +639,20 @@ export function LogEntriesPage() {
           volume: body?.volumeUnit ?? null,
           boatSpeed: body?.boatSpeedUnit ?? null,
           logDistance: body?.logDistanceUnit ?? null,
+          windSpeed: body?.windSpeedUnit ?? null,
+          depth: body?.depthUnit ?? null,
+        });
+        const factorOf = (value: unknown) => {
+          const numeric = Number(value);
+          return Number.isFinite(numeric) && numeric > 0 ? numeric : null;
+        };
+        setInstrumentFeed({
+          url: body?.instrumentUrl ?? null,
+          boatSpeedFactor: factorOf(body?.boatSpeedFactor),
+          windSpeedFactor: factorOf(body?.windSpeedFactor),
+          depthFactor: factorOf(body?.depthFactor),
+          metersFactor: factorOf(body?.metersFactor),
+          tempIsF: /f/i.test(body?.tempUnitName ?? ''),
         });
       })
       .catch(() => setUserName(null));
@@ -593,6 +712,7 @@ export function LogEntriesPage() {
       sog: form.sog,
       heading: form.heading,
       cog: form.cog,
+      depth: form.depth,
       houseBatteryLife: form.houseBatteryLife,
       tempCabin: form.tempCabin,
       tempTechRoom: form.tempTechRoom,
@@ -694,6 +814,64 @@ export function LogEntriesPage() {
     }
   };
 
+  // Fills the still-empty form fields from an onboard instrument feed
+  // response: speeds convert from knots to the vessel's speed units, depth
+  // from meters to the vessel's depth unit, water temp from °C; tack and
+  // point of sail are derived from the true wind angle.
+  const applyInstrumentFeed = (state: Record<string, unknown>) => {
+    const wind =
+      state.wind != null && typeof state.wind === 'object' && !Array.isArray(state.wind)
+        ? (state.wind as Record<string, unknown>)
+        : null;
+    const feed = instrumentFeed;
+    const patch: Partial<Record<keyof LogEntryForm, string>> = {};
+    const sog = numberOrNull(state.speedOverGroundKnots);
+    if (sog != null) patch.sog = knotsToUnit(sog, feed.boatSpeedFactor).toFixed(1);
+    const stw = numberOrNull(state.speedThroughWaterKnots);
+    if (stw != null) patch.stw = knotsToUnit(stw, feed.boatSpeedFactor).toFixed(1);
+    const cog = numberOrNull(state.courseOverGroundDeg);
+    if (cog != null) patch.cog = String(Math.round(((cog % 360) + 360) % 360));
+    const heading = numberOrNull(state.headingTrueDeg);
+    if (heading != null) patch.heading = String(Math.round(((heading % 360) + 360) % 360));
+    const depthMeters = numberOrNull(state.depthMeters);
+    if (depthMeters != null) {
+      patch.depth = metersToDepthUnit(depthMeters, feed.metersFactor, feed.depthFactor).toFixed(1);
+    }
+    const twa = numberOrNull(wind?.trueAngleDeg);
+    if (twa != null) {
+      // Normalize the reported angle to 0-360 for the tack/point-of-sail
+      // rules, and to signed -180..180 for the true wind angle field.
+      const full = ((twa % 360) + 360) % 360;
+      patch.twa = String(Math.round(full > 180 ? full - 360 : full));
+      patch.tack = tackFromTrueWindAngle(full);
+      patch.pointOfSail = pointOfSailFromTrueWindAngle(full);
+    }
+    const windSpeed = numberOrNull(wind?.trueSpeedKnots);
+    if (windSpeed != null) {
+      patch.windSpeed = knotsToUnit(windSpeed, feed.windSpeedFactor).toFixed(1);
+    }
+    const twd = numberOrNull(wind?.trueDirectionDeg);
+    if (twd != null) patch.twd = String(Math.round(((twd % 360) + 360) % 360));
+    const waterTempC = numberOrNull(state.waterTempC);
+    if (waterTempC != null) {
+      patch.waterTemp = String(Math.round(celsiusToTempUnit(waterTempC, feed.tempIsF)));
+    }
+    // The fetch resolves after the dialog is already usable; only fill
+    // fields the user hasn't typed into yet.
+    setForm((current) => {
+      let changed = false;
+      const next = { ...current };
+      for (const key of Object.keys(patch) as (keyof LogEntryForm)[]) {
+        const value = patch[key];
+        if (value != null && value !== '' && next[key] === '') {
+          next[key] = value;
+          changed = true;
+        }
+      }
+      return changed ? next : current;
+    });
+  };
+
   const openNewDialog = () => {
     const now = new Date();
     setEditingEntry(null);
@@ -719,6 +897,7 @@ export function LogEntriesPage() {
       sog: '',
       heading: '',
       cog: '',
+      depth: '',
       houseBatteryLife: '',
       tempCabin: '',
       tempTechRoom: '',
@@ -738,6 +917,7 @@ export function LogEntriesPage() {
     setNewEntryId(crypto.randomUUID());
     setOpenedAt(now);
     setDialogOpen(true);
+    dialogSessionRef.current += 1;
     // Best-effort current position for the latitude/longitude defaults;
     // denied or unavailable geolocation leaves the fields empty.
     navigator.geolocation?.getCurrentPosition(
@@ -750,6 +930,28 @@ export function LogEntriesPage() {
       },
       () => {},
     );
+    // Onboard instrument feed: best-effort browser GET to the vessel's
+    // instrument URL. No response, an error response, or a body that isn't
+    // the expected JSON shape fails silently — the user just fills the form
+    // by hand. Only the NEW-entry dialog consults the feed; editing an
+    // existing row keeps its stored values.
+    const session = dialogSessionRef.current;
+    const feedUrl = instrumentFeed.url;
+    if (feedUrl) {
+      fetch(feedUrl)
+        .then(async (res) => {
+          if (!res.ok) return null;
+          return (await res.json().catch(() => null)) as unknown;
+        })
+        .then((state) => {
+          // A late response must not touch a different dialog (e.g. the
+          // user cancelled and opened an existing row to edit).
+          if (dialogSessionRef.current !== session) return;
+          if (state == null || typeof state !== 'object' || Array.isArray(state)) return;
+          applyInstrumentFeed(state as Record<string, unknown>);
+        })
+        .catch(() => {});
+    }
   };
 
   const openEditDialog = (row: LogRow) => {
@@ -778,6 +980,7 @@ export function LogEntriesPage() {
       sog: rawText(row.sog),
       heading: rawText(row.heading),
       cog: rawText(row.cog),
+      depth: rawText(row.depth),
       houseBatteryLife: rawText(row.house_battery_life),
       tempCabin: rawText(row.temp_cabin),
       tempTechRoom: rawText(row.temp_tech_room),
@@ -799,6 +1002,7 @@ export function LogEntriesPage() {
     setDeleteError(null);
     setConfirmDelete(false);
     setNewEntryId(null);
+    dialogSessionRef.current += 1;
     setDialogOpen(true);
   };
 
@@ -1118,7 +1322,8 @@ export function LogEntriesPage() {
             {/* Conditions section: wind speed uses the vessel's boat-speed
                 unit; TWD is a compass heading (negatives wrap by +360); TWA
                 is the relative wind angle (-180..180); sea state and weather
-                are database enums; barometer is whole millimeters. */}
+                are database enums; barometer is whole millimeters; depth uses
+                the vessel's depth unit. */}
             <div className="mt-6 overflow-hidden rounded-md border border-border">
               <SectionToggle title="Conditions" open={conditionsOpen} onToggle={() => setConditionsOpen(!conditionsOpen)} />
               {conditionsOpen && (
@@ -1150,6 +1355,12 @@ export function LogEntriesPage() {
                   'winter precipitation',
                   'storm',
                 ])}
+                {formField(
+                  `Depth (${vesselUnits.depth ?? ''})`,
+                  form.depth,
+                  (v) => setForm({ ...form, depth: nonNegativeDecimal(v) }),
+                  'e.g. 12.5',
+                )}
                 </div>
               )}
             </div>

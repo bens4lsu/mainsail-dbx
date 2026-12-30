@@ -40,6 +40,14 @@ function errorMessage(err: unknown): string {
   return message;
 }
 
+// A query value coerced to a positive number, else null. Used for unit
+// factors: speed factors are knots-per-unit, depth factors nm-per-unit, so
+// 0 / null / unparseable all mean "no conversion available".
+function positiveNumberOrNull(value: unknown): number | null {
+  const numeric = Number(value);
+  return Number.isFinite(numeric) && numeric > 0 ? numeric : null;
+}
+
 // --- Connection validation & vessel scoping --------------------------------
 // Every data route first resolves the connecting user: the users table must
 // contain their email, and user_vessels must assign them at least one vessel.
@@ -255,17 +263,27 @@ export function setupShipsLogRoutes(appkit: AppKitWithLakebase) {
           return;
         }
         // Ship log coordinate entry uses these vessel-specific defaults when
-        // the user types numbers without a sign or hemisphere letter.
+        // the user types numbers without a sign or hemisphere letter; the
+        // instrument URL and unit factors drive the new-entry dialog's
+        // onboard instrument feed prefill.
         const defaults = await appkit.lakebase.query(
           `SELECT v.latitude_default_hemisphere, v.longitude_default_hemisphere,
+                  v.onboard_instrument_url,
                   tu.abbreviation AS temp_unit_abbr, tu.name AS temp_unit_name,
                   vu.abbreviation AS volume_unit_abbr,
-                  su.abbreviation AS boat_speed_unit_abbr, du.abbreviation AS log_distance_unit_abbr
+                  su.abbreviation AS boat_speed_unit_abbr, su.factor AS boat_speed_unit_factor,
+                  wu.abbreviation AS wind_speed_unit_abbr, wu.factor AS wind_speed_unit_factor,
+                  du.abbreviation AS log_distance_unit_abbr,
+                  xu.abbreviation AS depth_unit_abbr, xu.factor AS depth_unit_factor,
+                  mu.factor AS meters_factor
            FROM public.vessels v
            LEFT JOIN public.units tu ON tu.id = v.temp_unit_id
            LEFT JOIN public.units vu ON vu.id = v.volume_unit_id
            LEFT JOIN public.units su ON su.id = v.boat_speed_unit_id
+           LEFT JOIN public.units wu ON wu.id = v.wind_speed_unit_id
            LEFT JOIN public.units du ON du.id = v.log_distance_unit_id
+           LEFT JOIN public.units xu ON xu.id = v.depth_unit_id
+           LEFT JOIN public.units mu ON mu.unit_type = 'linear_short' AND mu.name = 'meters'
            WHERE v.id::text = ANY($1::text[])
            LIMIT 1`,
           [resolution.viewer.vesselIds],
@@ -287,9 +305,22 @@ export function setupShipsLogRoutes(appkit: AppKitWithLakebase) {
           latitudeDefaultHemisphere: vessel?.latitude_default_hemisphere ?? null,
           longitudeDefaultHemisphere: vessel?.longitude_default_hemisphere ?? null,
           tempUnit,
+          tempUnitName,
           volumeUnit: vessel?.volume_unit_abbr ?? null,
           boatSpeedUnit: vessel?.boat_speed_unit_abbr ?? null,
           logDistanceUnit: vessel?.log_distance_unit_abbr ?? null,
+          // Onboard instrument feed: the vessel's instrument URL plus the
+          // unit factors the browser needs to convert the feed's knots /
+          // meters / °C values into the vessel's preferred units. Factors
+          // are knots-per-unit (speed) and nautical-miles-per-unit (depth).
+          instrumentUrl:
+            vessel?.onboard_instrument_url == null ? null : String(vessel.onboard_instrument_url),
+          boatSpeedFactor: positiveNumberOrNull(vessel?.boat_speed_unit_factor),
+          windSpeedUnit: vessel?.wind_speed_unit_abbr ?? null,
+          windSpeedFactor: positiveNumberOrNull(vessel?.wind_speed_unit_factor),
+          depthUnit: vessel?.depth_unit_abbr ?? null,
+          depthFactor: positiveNumberOrNull(vessel?.depth_unit_factor),
+          metersFactor: positiveNumberOrNull(vessel?.meters_factor),
         });
       } catch (err) {
         console.error('[shipslog] whoami failed:', err);
@@ -402,6 +433,7 @@ export function setupShipsLogRoutes(appkit: AppKitWithLakebase) {
       sog: 'sog',
       heading: 'heading',
       cog: 'cog',
+      depth: 'depth',
       houseBatteryLife: 'house_battery_life',
       tempCabin: 'temp_cabin',
       tempTechRoom: 'temp_tech_room',
