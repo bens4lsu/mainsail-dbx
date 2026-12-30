@@ -527,6 +527,13 @@ export function setupShipsLogRoutes(appkit: AppKitWithLakebase) {
           res.status(400).json({ error: 'Title is required.' });
           return;
         }
+        // entry_datetime is NOT NULL with no default; an empty value would
+        // otherwise surface as a 500 from the database instead of a clear
+        // form error.
+        if (typeof body.entryDatetime !== 'string' || body.entryDatetime.trim() === '') {
+          res.status(400).json({ error: 'Log Date/Time is required.' });
+          return;
+        }
         const vesselId =
           typeof body.vesselId === 'string' && UUID_RE.test(body.vesselId)
             ? body.vesselId
@@ -541,11 +548,12 @@ export function setupShipsLogRoutes(appkit: AppKitWithLakebase) {
           return;
         }
         const userName = req.header('x-forwarded-preferred-name') ?? req.header('x-forwarded-email') ?? 'unknown';
-        // The base columns are only those the client never sends: title
-        // rides through mapped.columns like every other dialog field (posting
-        // it twice here once duplicated the column in the INSERT).
-        const columns = ['vessel_id', 'created_user', 'created_datetime', ...mapped.columns];
-        const values = [vesselId, userName, new Date().toISOString(), ...mapped.values];
+        // The base columns are only those the client never sends: id is
+        // generated here (log_entries.id has no default), while title and
+        // the rest of the dialog fields ride through mapped.columns — posting
+        // title twice here once duplicated the column in the INSERT.
+        const columns = ['id', 'vessel_id', 'created_user', 'created_datetime', ...mapped.columns];
+        const values = [randomUUID(), vesselId, userName, new Date().toISOString(), ...mapped.values];
         const placeholders = columns.map((_, i) => `$${i + 1}`).join(', ');
         const { rows } = await appkit.lakebase.query(
           `INSERT INTO public.log_entries (${columns.join(', ')})
