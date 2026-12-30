@@ -541,8 +541,11 @@ export function setupShipsLogRoutes(appkit: AppKitWithLakebase) {
           return;
         }
         const userName = req.header('x-forwarded-preferred-name') ?? req.header('x-forwarded-email') ?? 'unknown';
-        const columns = ['vessel_id', 'title', 'created_user', 'created_datetime', ...mapped.columns];
-        const values = [vesselId, title, userName, new Date().toISOString(), ...mapped.values];
+        // The base columns are only those the client never sends: title
+        // rides through mapped.columns like every other dialog field (posting
+        // it twice here once duplicated the column in the INSERT).
+        const columns = ['vessel_id', 'created_user', 'created_datetime', ...mapped.columns];
+        const values = [vesselId, userName, new Date().toISOString(), ...mapped.values];
         const placeholders = columns.map((_, i) => `$${i + 1}`).join(', ');
         const { rows } = await appkit.lakebase.query(
           `INSERT INTO public.log_entries (${columns.join(', ')})
