@@ -1138,6 +1138,7 @@ export function LogEntriesPage() {
                   'steep waves & whitecaps',
                   'very rough large and/or confused waves',
                 ])}
+                {formField(`Water Temp (${vesselUnits.temp ?? '°'})`, form.waterTemp, (v) => setForm({ ...form, waterTemp: digitsOnly(v) }), 'e.g. 26')}
                 {formField('Barometer (mm)', form.barometer, (v) => setForm({ ...form, barometer: digitsOnly(v) }), 'e.g. 1015')}
                 {selectField('Weather', form.weather, (v) => setForm({ ...form, weather: v }), [
                   'clear',
@@ -1149,7 +1150,6 @@ export function LogEntriesPage() {
                   'winter precipitation',
                   'storm',
                 ])}
-                {formField(`Water Temp (${vesselUnits.temp ?? '°'})`, form.waterTemp, (v) => setForm({ ...form, waterTemp: digitsOnly(v) }), 'e.g. 26')}
                 </div>
               )}
             </div>
