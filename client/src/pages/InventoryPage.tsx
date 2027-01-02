@@ -16,16 +16,18 @@ interface InventoryItem {
   id: string;
   part: string;
   quantity: number;
+  minimumRequired: number;
   details: string | null;
 }
 
 interface InventoryForm {
   part: string;
   quantity: string;
+  minimumRequired: string;
   details: string;
 }
 
-const EMPTY_FORM: InventoryForm = { part: '', quantity: '0', details: '' };
+const EMPTY_FORM: InventoryForm = { part: '', quantity: '0', minimumRequired: '0', details: '' };
 
 const GUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -37,19 +39,22 @@ function itemsFromRows(rows: Record<string, unknown>[]): InventoryItem[] {
     const id = typeof row.id === 'string' && GUID_RE.test(row.id) ? row.id : null;
     if (id == null || byId.has(id)) continue;
     const quantity = Number(row.quantity);
+    const minimumRequired = Number(row.min_required_before_cruise);
     byId.set(id, {
       id,
       part: typeof row.part === 'string' ? row.part : '',
       quantity: Number.isFinite(quantity) ? quantity : 0,
+      minimumRequired: Number.isFinite(minimumRequired) ? minimumRequired : 0,
       details: typeof row.details === 'string' && row.details.trim() !== '' ? row.details : null,
     });
   }
   return [...byId.values()];
 }
 
-const GRID_COLUMNS: { key: 'part' | 'quantity'; label: string }[] = [
+const GRID_COLUMNS: { key: 'part' | 'quantity' | 'minimumRequired'; label: string }[] = [
   { key: 'part', label: 'Part' },
   { key: 'quantity', label: 'Quantity' },
+  { key: 'minimumRequired', label: 'Min Req for Cruise' },
 ];
 
 export function InventoryPage() {
@@ -66,7 +71,7 @@ export function InventoryPage() {
   const [dialogError, setDialogError] = useState<string | null>(null);
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const [newItemId, setNewItemId] = useState<string | null>(null);
-  const [sortColumn, setSortColumn] = useState<'part' | 'quantity'>('part');
+  const [sortColumn, setSortColumn] = useState<'part' | 'quantity' | 'minimumRequired'>('part');
   const [sortDirection, setSortDirection] = useState<'asc' | 'desc'>('asc');
   const editorRef = useRef<HTMLDivElement | null>(null);
 
@@ -95,6 +100,7 @@ export function InventoryPage() {
       (item) =>
         item.part.toLowerCase().includes(query) ||
         String(item.quantity).includes(query) ||
+        String(item.minimumRequired).includes(query) ||
         (item.details ?? '').toLowerCase().includes(query),
     );
   }, [items, filter]);
@@ -104,6 +110,7 @@ export function InventoryPage() {
     const dir = sortDirection === 'asc' ? 1 : -1;
     return [...filteredItems].sort((a, b) => {
       if (sortColumn === 'quantity') return (a.quantity - b.quantity) * dir;
+      if (sortColumn === 'minimumRequired') return (a.minimumRequired - b.minimumRequired) * dir;
       return a.part.localeCompare(b.part) * dir;
     });
   }, [filteredItems, sortColumn, sortDirection]);
@@ -113,7 +120,7 @@ export function InventoryPage() {
     [items, selectedId],
   );
 
-  const toggleSort = (key: 'part' | 'quantity') => {
+  const toggleSort = (key: 'part' | 'quantity' | 'minimumRequired') => {
     if (sortColumn === key) {
       setSortDirection((direction) => (direction === 'asc' ? 'desc' : 'asc'));
     } else {
@@ -123,7 +130,12 @@ export function InventoryPage() {
   };
 
   const openEditDialog = (item: InventoryItem) => {
-    setForm({ part: item.part, quantity: String(item.quantity), details: item.details ?? '' });
+    setForm({
+      part: item.part,
+      quantity: String(item.quantity),
+      minimumRequired: String(item.minimumRequired),
+      details: item.details ?? '',
+    });
     setEditingItem(item);
     setDialogError(null);
     setNewItemId(null);
@@ -167,6 +179,10 @@ export function InventoryPage() {
       setDialogError('Quantity must be a whole number of at least 0.');
       return;
     }
+    if (!/^(0|[1-9]\d*)$/.test(form.minimumRequired.trim())) {
+      setDialogError('Minimum required for cruise must be a whole number of at least 0.');
+      return;
+    }
     setSaving(true);
     setDialogError(null);
     try {
@@ -174,6 +190,7 @@ export function InventoryPage() {
       const payload = {
         part: form.part.trim(),
         quantity: Number(form.quantity.trim()),
+        minimumRequired: Number(form.minimumRequired.trim()),
         details: form.details,
       };
       const res =
@@ -324,10 +341,15 @@ export function InventoryPage() {
                           key={item.id}
                           onClick={() => setSelectedId(item.id)}
                           aria-selected={selectedId === item.id}
+                          // Low stock — quantity below the cruise minimum —
+                          // highlights the row light red; the selection tint
+                          // applies otherwise.
                           className={
-                            selectedId === item.id
-                              ? 'cursor-pointer border-b bg-primary/10 last:border-0'
-                              : 'cursor-pointer border-b last:border-0 hover:bg-muted/50'
+                            item.quantity < item.minimumRequired
+                              ? 'cursor-pointer border-b bg-destructive/10 last:border-0 hover:bg-destructive/20'
+                              : selectedId === item.id
+                                ? 'cursor-pointer border-b bg-primary/10 last:border-0'
+                                : 'cursor-pointer border-b last:border-0 hover:bg-muted/50'
                           }
                         >
                           <td className="py-2 pr-4">{item.part}</td>
@@ -358,6 +380,7 @@ export function InventoryPage() {
                               </button>
                             </div>
                           </td>
+                          <td className="py-2 pr-4 tabular-nums">{item.minimumRequired}</td>
                           <td className="py-2 pr-4 text-right">
                             <button
                               type="button"
@@ -449,6 +472,18 @@ export function InventoryPage() {
                   step={1}
                   value={form.quantity}
                   onChange={(e) => setForm({ ...form, quantity: e.target.value })}
+                  disabled={saving || deleting}
+                />
+              </label>
+
+              <label className="flex flex-col gap-1.5">
+                <span className="text-sm font-medium text-foreground">Minimum Required for Cruise</span>
+                <Input
+                  type="number"
+                  min={0}
+                  step={1}
+                  value={form.minimumRequired}
+                  onChange={(e) => setForm({ ...form, minimumRequired: e.target.value })}
                   disabled={saving || deleting}
                 />
               </label>

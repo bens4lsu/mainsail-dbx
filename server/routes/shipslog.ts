@@ -1209,8 +1209,14 @@ export function setupShipsLogRoutes(appkit: AppKitWithLakebase) {
       try {
         const viewer = await requireViewer(appkit, req, res);
         if (!viewer) return;
+        // min_required_before_cruise rides along only where it exists, so
+        // branches predating the column still serve the page (no highlight).
+        const columns = await columnsOf(appkit, 'public', 'inventory');
+        const hasMinimum = columns.includes('min_required_before_cruise');
         const { rows } = await appkit.lakebase.query(
-          `SELECT id::text AS id, part, quantity, details
+          `SELECT id::text AS id, part, quantity, details${
+            hasMinimum ? ', min_required_before_cruise' : ''
+          }
            FROM public.inventory
            WHERE vessel_id::text = ANY($1::text[])
            ORDER BY part`,
@@ -1229,10 +1235,13 @@ export function setupShipsLogRoutes(appkit: AppKitWithLakebase) {
       error: string | null;
       part: string;
       quantity: number;
+      minimumRequired: number;
       details: string | null;
     } {
       const part = typeof body.part === 'string' ? body.part.trim() : '';
-      if (!part) return { error: 'Part is required.', part, quantity: 0, details: null };
+      if (!part) {
+        return { error: 'Part is required.', part, quantity: 0, minimumRequired: 0, details: null };
+      }
       const rawQuantity = body.quantity;
       let quantity = 0;
       if (rawQuantity != null && rawQuantity !== '') {
@@ -1242,14 +1251,32 @@ export function setupShipsLogRoutes(appkit: AppKitWithLakebase) {
             error: 'Quantity must be a whole number of at least 0.',
             part,
             quantity: 0,
+            minimumRequired: 0,
             details: null,
           };
         }
         quantity = parsed;
       }
+      // Cruise minimum: 0 means "none required". The column is NOT NULL, so an
+      // absent value lands as 0 rather than null.
+      const rawMinimum = body.minimumRequired;
+      let minimumRequired = 0;
+      if (rawMinimum != null && rawMinimum !== '') {
+        const parsedMinimum = Number(rawMinimum);
+        if (!Number.isInteger(parsedMinimum) || parsedMinimum < 0) {
+          return {
+            error: 'Minimum required for cruise must be a whole number of at least 0.',
+            part,
+            quantity: 0,
+            minimumRequired: 0,
+            details: null,
+          };
+        }
+        minimumRequired = parsedMinimum;
+      }
       const details =
         typeof body.details === 'string' && body.details.trim() !== '' ? body.details : null;
-      return { error: null, part, quantity, details };
+      return { error: null, part, quantity, minimumRequired, details };
     }
 
     // Create an inventory item — the id column has a uuid_generate_v4()
@@ -1271,16 +1298,34 @@ export function setupShipsLogRoutes(appkit: AppKitWithLakebase) {
           return;
         }
         const id = typeof body.id === 'string' && UUID_RE.test(body.id.trim()) ? body.id.trim() : null;
+        // The cruise-minimum column is only written where it exists, so this
+        // route keeps working on branches predating it.
+        const inventoryColumns = await columnsOf(appkit, 'public', 'inventory');
+        const hasMinimum = inventoryColumns.includes('min_required_before_cruise');
+        const dataColumns = [
+          'part',
+          'quantity',
+          ...(hasMinimum ? ['min_required_before_cruise'] : []),
+          'details',
+        ];
+        const dataValues = [
+          payload.part,
+          payload.quantity,
+          ...(hasMinimum ? [payload.minimumRequired] : []),
+          payload.details,
+        ];
         const inserted = id
           ? await appkit.lakebase.query(
-              `INSERT INTO public.inventory (id, vessel_id, part, quantity, details)
-               VALUES ($1, $2, $3, $4, $5) RETURNING id::text AS id`,
-              [id, vesselId, payload.part, payload.quantity, payload.details],
+              `INSERT INTO public.inventory (id, vessel_id, ${dataColumns.join(', ')})
+               VALUES ($1, $2, ${dataColumns.map((_, i) => `$${i + 3}`).join(', ')})
+               RETURNING id::text AS id`,
+              [id, vesselId, ...dataValues],
             )
           : await appkit.lakebase.query(
-              `INSERT INTO public.inventory (vessel_id, part, quantity, details)
-               VALUES ($1, $2, $3, $4) RETURNING id::text AS id`,
-              [vesselId, payload.part, payload.quantity, payload.details],
+              `INSERT INTO public.inventory (vessel_id, ${dataColumns.join(', ')})
+               VALUES ($1, ${dataColumns.map((_, i) => `$${i + 2}`).join(', ')})
+               RETURNING id::text AS id`,
+              [vesselId, ...dataValues],
             );
         res.status(201).json({ id: String(inserted.rows[0].id) });
       } catch (err) {
@@ -1317,9 +1362,19 @@ export function setupShipsLogRoutes(appkit: AppKitWithLakebase) {
           res.status(400).json({ error: payload.error });
           return;
         }
+        // The cruise-minimum column is only written where it exists, so this
+        // route keeps working on branches predating it.
+        const inventoryColumns = await columnsOf(appkit, 'public', 'inventory');
+        const hasMinimum = inventoryColumns.includes('min_required_before_cruise');
+        const setClause = hasMinimum
+          ? 'part = $1, quantity = $2, min_required_before_cruise = $3, details = $4'
+          : 'part = $1, quantity = $2, details = $3';
+        const values = hasMinimum
+          ? [payload.part, payload.quantity, payload.minimumRequired, payload.details, id]
+          : [payload.part, payload.quantity, payload.details, id];
         await appkit.lakebase.query(
-          'UPDATE public.inventory SET part = $1, quantity = $2, details = $3 WHERE id::text = $4',
-          [payload.part, payload.quantity, payload.details, id],
+          `UPDATE public.inventory SET ${setClause} WHERE id::text = $${values.length}`,
+          values,
         );
         res.json({ id, updated: true });
       } catch (err) {
